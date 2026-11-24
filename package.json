@@ -3,7 +3,7 @@
   "displayName": "Force Cockpit",
   "description": "Salesforce utilities cockpit for VSCode",
   "version": "1.0.17",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "author": {
     "name": "Pablo Fernández Posadas",
     "email": "pablo@noriabits.com"
