@@ -244,6 +244,71 @@ describe('webview message bus', () => {
       expect(onOrgDisconnected).toHaveBeenCalledTimes(1);
       expect(onOrgConnected).toHaveBeenCalledTimes(2);
     });
+
+    describe('late registration catch-up', () => {
+      // Feature scripts are `defer`, so the host's reply to `ready` can land
+      // before they register. Without the catch-up they never heard about the
+      // connection, and the epoch gate blocked every later re-send — the
+      // Scripts list stayed empty until Refresh.
+      const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      it('fires onOrgConnected once, with the org, for a feature registering after the connect', async () => {
+        const { win, dispatch } = loadWebviewBootstrap({ withOrgLifecycle: true });
+        dispatch(connected(1));
+
+        const onOrgConnected = vi.fn();
+        win.__registerFeature('late', { onOrgConnected });
+        // Deferred, so the rest of the feature script runs first.
+        expect(onOrgConnected).not.toHaveBeenCalled();
+        await flushMicrotasks();
+
+        expect(onOrgConnected).toHaveBeenCalledTimes(1);
+        expect(onOrgConnected).toHaveBeenCalledWith(
+          expect.objectContaining({ username: 'me@example.com', connectionEpoch: 1 }),
+        );
+
+        // A refocus re-send of the same connection still does not repeat it.
+        dispatch(connected(1));
+        expect(onOrgConnected).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not add a call for a feature registered before the connect', async () => {
+        const { dispatch, onOrgConnected } = setup();
+        await flushMicrotasks();
+        dispatch(connected(1));
+        await flushMicrotasks();
+
+        expect(onOrgConnected).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not fire for a feature registering while disconnected', async () => {
+        const { win, dispatch } = loadWebviewBootstrap({ withOrgLifecycle: true });
+        dispatch(connected(1));
+        dispatch({ type: 'orgDisconnected' });
+
+        const onOrgConnected = vi.fn();
+        win.__registerFeature('late', { onOrgConnected });
+        await flushMicrotasks();
+
+        expect(onOrgConnected).not.toHaveBeenCalled();
+      });
+
+      it('isolates a throwing catch-up hook', async () => {
+        const { win, dispatch } = loadWebviewBootstrap({ withOrgLifecycle: true });
+        dispatch(connected(1));
+
+        const throwing = vi.fn(() => {
+          throw new Error('hook blew up');
+        });
+        const later = vi.fn();
+        win.__registerFeature('throwing', { onOrgConnected: throwing });
+        win.__registerFeature('later', { onOrgConnected: later });
+        await flushMicrotasks();
+
+        expect(throwing).toHaveBeenCalledTimes(1);
+        expect(later).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   it('loads ipc.js first, since every other module depends on its globals', () => {

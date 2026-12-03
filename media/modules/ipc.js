@@ -2,7 +2,8 @@
 // IPC primitives shared by all webview modules and feature scripts.
 //   - win.__vscode          : VSCode webview API (single instance)
 //   - win.__escapeHtml      : HTML escaper returning '' for null/undefined
-//   - win.__registerFeature : feature scripts call this with { onOrgConnected, onOrgDisconnected, onMessage }
+//   - win.__registerFeature : feature scripts call this with { onOrgConnected, onOrgDisconnected, onMessage };
+//                             a feature registering after the org connected gets onOrgConnected once, late
 //   - win.__featureHandlers : map of { [featureId]: handler }
 //   - win.__onMessage       : modules register typed handlers via __onMessage(type, handler)
 //   - win.__dispatchMessage : main.js calls this to route a message to registered handlers
@@ -27,6 +28,28 @@
   win.__featureHandlers = {};
   win.__registerFeature = function (/** @type {string} */ id, /** @type {any} */ handler) {
     win.__featureHandlers[id] = handler;
+
+    // Catch-up for a feature that registers after the org is already connected.
+    // main.js posts `ready` synchronously, but feature scripts are `defer` and
+    // plugin scripts are modules, so they run later. With org details cached,
+    // the host's `orgConnected` reply can arrive before they register. The
+    // broadcast in org-lifecycle.js then misses them, and its epoch gate blocks
+    // every refocus re-send, so the feature never loads its org data (e.g. the
+    // Scripts list stayed empty until Refresh). `__orgConnected` is only true
+    // once that broadcast has run, so this fires exactly when it was missed.
+    //
+    // Deferred to a microtask: a feature may register before the rest of its
+    // script has run (and declared what its hook uses). A microtask still runs
+    // before the next message event, so a real `orgConnected` cannot double it.
+    if (!handler?.onOrgConnected) return;
+    Promise.resolve().then(() => {
+      if (!win.__orgConnected || win.__featureHandlers[id] !== handler) return;
+      try {
+        handler.onOrgConnected(win.__currentOrg);
+      } catch (err) {
+        console.error('[force-cockpit] feature onOrgConnected catch-up failed', id, err);
+      }
+    });
   };
 
   /** @type {Map<string, Set<(msg: any) => void>>} */
